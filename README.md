@@ -8,7 +8,7 @@ The visual design takes inspiration from compact music hardware: warm gray panel
 
 ## Run
 
-Download **Chipspace-macOS.zip** from [Releases](../../releases/latest), unzip, and double-click **Chipspace.app**. You can move it to Applications.
+Download **Chipspace-1.1-macOS.zip** from [Releases](../../releases/latest), unzip, and double-click **Chipspace.app**. You can move it to Applications.
 
 - macOS **12 Monterey or later**.
 - Universal binary: **Apple silicon and Intel**.
@@ -32,9 +32,9 @@ The personal build is ad-hoc signed, not Apple-notarized. Depending on how you t
 
 ## Cleanup behavior
 
-The server chooses eligible paths from its own current inventory. The browser cannot submit an arbitrary deletion path. A cleanup review remeasures the exact folder and creates a short-lived, single-use confirmation ticket.
+The server chooses eligible paths from its own current inventory. The browser cannot submit an arbitrary deletion path. A standard cleanup review remeasures the exact folder and creates a short-lived, single-use confirmation ticket.
 
-Before cleanup, quit the owning app, model server, updater, builds, or tests. Confirm this in the UI and type `TRASH` or `DELETE`. Direct cleanup is limited to an explicit policy; it refuses symlink ancestors, changed directory identities, unexpected ownership, and mount-point roots. Recursive deletion does not cross mount points. These checks do not make files universally disposable or eliminate races with other processes: stop the app first.
+Before cleanup, quit the owning app, model server, updater, builds, or tests. For the default Xcode DerivedData folder, one click moves all build output to Trash after checking for active builds. Save changes in package checkouts first. For other folders, confirm this in the UI and type `TRASH` or `DELETE`. Direct cleanup is limited to an explicit policy; it refuses symlink ancestors, changed directory identities, unexpected ownership, and mount-point roots. Recursive deletion does not cross mount points. These checks do not make files universally disposable or eliminate races with other processes: stop the app first.
 
 Moving an item to Trash is reversible but does **not** free storage immediately. Chipspace never empties your existing Trash. Permanent deletion has no undo. An Ollama store action removes **all** local models, including custom imports; back those up first. For individual Ollama models, use Ollama's own controls.
 

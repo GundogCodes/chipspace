@@ -51,8 +51,9 @@ func allowedFile(_ path: String, home: String) -> Bool {
     if parent(path) == home + "/Library/Logs" && !base(path).hasPrefix("com.apple.") { return true }
     return parent(path) == home + "/.cache/huggingface/hub" && base(path).hasPrefix("models--")
 }
-func guardFile(_ path: String, home: String, expected: String) throws {
-    guard allowedFile(path, home: home), !path.contains("\n"), !path.contains("\r"), !path.contains("\t"), canonical(path) == path else { throw AppError("This location is protected, unrecognized, or redirected. Direct cleanup is disabled.") }
+func guardFile(_ path: String, home: String, expected: String, derivedOnly: Bool = false) throws {
+    let eligible = derivedOnly ? path == home + "/Library/Developer/Xcode/DerivedData" : allowedFile(path, home: home)
+    guard eligible, !path.contains("\n"), !path.contains("\r"), !path.contains("\t"), canonical(path) == path else { throw AppError("This location is protected, unrecognized, or redirected. Direct cleanup is disabled.") }
     var current = path
     while current != "/" {
         var s = stat()
@@ -231,6 +232,38 @@ final class Store {
         locked { tickets = tickets.filter { $0.value.expires > Date() }; tickets[ticket.id] = ticket }
         return ["ticket": ticket.id, "name": ticket.name, "bytes": ticket.bytes, "mode": ticket.mode, "consequence": consequence, "phrase": ticket.mode == "trash" ? "TRASH" : "DELETE"]
     }
+    func trashBuildOutput(_ id: String) throws -> [String: Any] {
+        try beginWork()
+        defer { endWork() }
+        let item = try find(id)
+        try guardFile(item.path, home: home, expected: item.identity, derivedOnly: true)
+        let bytes = try measured(item.path)
+        let (status, processes) = try run("/bin/ps", ["-ax", "-o", "comm="])
+        let tools: Set<String> = ["Xcode", "xcodebuild", "XCBBuildService", "swift-build", "swift-frontend"]
+        guard status == 0 else { throw AppError("Could not check for active builds. Try again.") }
+        guard !processes.split(separator: "\n").contains(where: { tools.contains(base(String($0))) }) else {
+            throw AppError("Quit Xcode and wait for builds to finish, then try again.")
+        }
+        try guardFile(item.path, home: home, expected: item.identity, derivedOnly: true)
+        var destination: NSURL?
+        try fm.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: &destination)
+        locked {
+            tickets.removeAll()
+            if var snap = snapshot {
+                for index in snap.items.indices {
+                    let path = snap.items[index].path
+                    if path == item.path || path.hasPrefix(item.path + "/") {
+                        snap.items[index].removed = true
+                    }
+                }
+                snapshot = snap
+                persist()
+            }
+        }
+        let message = "DerivedData moved to Trash. Restore it in Finder or remove it from Trash to free space."
+        record("Moved to Trash", message)
+        return ["message": message, "bytes": bytes]
+    }
     func execute(_ body: [String: Any]) throws -> [String: Any] {
         try beginWork(); defer { endWork() }
         let key = body["ticket"] as? String ?? ""
@@ -330,6 +363,8 @@ final class HTTPServer {
                 case ("GET", "/api/state"): respond(c, 200, json(store.state()))
                 case ("POST", "/api/scan"): try store.startScan(); respond(c, 202, json(["ok": true]))
                 case ("GET", "/api/simulators"): respond(c, 200, json(["items": try store.simulatorList()]))
+                case ("POST", "/api/trash-derived"):
+                    respond(c, 200, json(try store.trashBuildOutput(value["id"] as? String ?? "")))
                 case ("POST", "/api/prepare"): respond(c, 200, json(try store.prepare(value)))
                 case ("POST", "/api/execute"): respond(c, 200, json(try store.execute(value)))
                 case ("POST", "/api/reveal"):
@@ -387,6 +422,15 @@ func selfTest() throws {
     try fm.createDirectory(atPath: docs, withIntermediateDirectories: true)
     func expectReject(_ p: String, _ sig: String) throws {
         do { try guardFile(p, home: home, expected: sig) } catch { return }; throw AppError("Guard accepted forbidden fixture: \(p)")
+    }
+    let derived = home + "/Library/Developer/Xcode/DerivedData"
+    try fm.createDirectory(atPath: derived, withIntermediateDirectories: true)
+    try guardFile(derived, home: home, expected: fingerprint(derived)!, derivedOnly: true)
+    try expectReject(derived, fingerprint(derived)!)
+    for forbidden in [allowed, docs, parent(derived)] {
+        if (try? guardFile(forbidden, home: home, expected: fingerprint(forbidden)!, derivedOnly: true)) != nil {
+            throw AppError("Quick cleanup accepted an unrelated folder")
+        }
     }
     let sig = fingerprint(allowed)!; try guardFile(allowed, home: home, expected: sig)
     try expectReject(docs, fingerprint(docs)!); try expectReject(parent(allowed), fingerprint(parent(allowed))!)

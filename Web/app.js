@@ -78,43 +78,96 @@ function renderBoard() {
 function renderFilters() { $$('.legend button').forEach(b=>b.classList.toggle('selected',b.dataset.category===category)); }
 function select(id) { selected=id; renderInspector(); renderRows(); renderBoard(); if(innerWidth<781) $('#inspector').scrollIntoView({behavior:'smooth',block:'start'}); }
 function explore(id) { folder=id;limit=12;$('#search').value='';category='all';$('#reviewable').checked=false;renderFilters();renderRows();$('#folder-rows').scrollIntoView({behavior:'smooth',block:'nearest'}); }
+const xcodeRoot = '~/Library/Developer/Xcode/';
+const derivedPath = xcodeRoot + 'DerivedData';
+const guidance = {
+  DerivedData: ['Rebuildable', 'Xcode generates compiled files, indexes, previews and package checkouts here.', 'Quit Xcode and stop builds. Save any edits inside package checkouts first. Your next build may take longer and need internet. One click moves all projects’ build output to Trash. Remove it from Trash in Finder to reclaim space.'],
+  'iOS DeviceSupport': ['Review versions', 'Symbols for debugging physical iPhones and decoding crash reports, grouped by OS build.', 'Keep builds matching phones you use and older crash reports you need. Remove obsolete versions individually. Xcode can usually recreate support when the matching device reconnects.'],
+  Archives: ['Keep releases', 'Archived app builds and matching debug symbols help diagnose crashes from released apps.', 'Keep shipped builds and their symbols. Back up unique archives before removing redundant test builds through Xcode Organizer.'],
+  UserData: ['Keep', 'Personal Xcode settings, snippets, key bindings and other customizations.', 'Removing this can reset your setup. Leave it in place.'],
+  Products: ['Keep', 'Xcode stores product information and build-related files here.', 'Leave this folder alone. Use DerivedData for routine build cleanup.'],
+  DeviceLogs: ['Optional logs', 'Diagnostic reports collected from connected devices.', 'Keep reports for unresolved crashes. Older logs can go once you finish debugging. They may be your only copy.'],
+  CodingAssistant: ['Keep', 'Local state for Xcode coding assistance.', 'Leave it in place. Clearing it may reset assistant state for little space gain.']
+};
+function guide(item) {
+  const path = item.path;
+  if (path.startsWith(xcodeRoot)) {
+    const [key, child] = path.slice(xcodeRoot.length).split('/');
+    if (key === 'DerivedData' && child) return ['Rebuildable', item.explanation, 'Only this entry will be removed. Save local changes in package checkouts first. ' + item.advice];
+    if (Object.prototype.hasOwnProperty.call(guidance,key)) return guidance[key];
+  }
+  if (path === '/System/Library/AssetsV2') return ['Keep folder', 'Apple downloads simulator operating systems, speech resources and developer tools here.', 'Review unused simulator OS builds below. Manage other features through their apps. Deleting the entire folder can break system features.'];
+  if (path.includes('SimulatorRuntime')) return ['Review OS builds', 'One runtime provides an operating system shared by multiple virtual devices.', 'Keep builds your tests use. Removing one blocks its devices until reinstallation, and older builds may become unavailable.'];
+  if (path.startsWith('~/Library/Developer/CoreSimulator')) return ['Review test data', 'Each virtual device stores its own installed apps, accounts, permissions and test databases.', 'Remove disposable devices only. Recreating a device gives you a clean setup. Saved test data is lost. The shared OS stays installed.'];
+  if (path === '~/.ollama/models' || path.includes('/hub/models--')) return ['Optional models',item.explanation,item.advice];
+  if (path === '~/Library/Application Support') return ['Keep folder','App profiles, databases, game saves and downloads live here.','Explore individual apps and remove unwanted downloads through the owning app.'];
+  if (item.action === 'conditional') return [path.includes('/Logs/')?'Optional logs':'Review cleanup',item.explanation,item.advice];
+  return ['Inspect only',item.explanation,item.advice];
+}
+let clearingBuilds = false;
+async function trashDerived(item) {
+  if (clearingBuilds || busy() || item.path !== derivedPath) return;
+  clearingBuilds = true;
+  renderInspector();
+  try {
+    const result = await api('trash-derived',{id:item.id});
+    staleAfterCleanup = true;
+    notify(result.message);
+    await refresh();
+    await api('scan',{});
+    await refresh();
+  } catch(error) {
+    notify(error.message);
+  } finally {
+    clearingBuilds = false;
+    renderInspector();
+  }
+}
 function renderRows() {
   if(!state) return;
   const query=$('#search').value.toLowerCase().trim(); let rows=folder==='__other__'?boardRemainder:folder?(children.get(folder)||[]):state.items;
-  rows=rows.filter(i=>!i.removed&&(category==='all'||i.category===category)&&(!$('#reviewable').checked||i.action==='conditional')&&(!query||(i.name+' '+i.path).toLowerCase().includes(query)));
+  rows=rows.filter(i=>!i.removed&&(category==='all'||i.category===category)&&(!$('#reviewable').checked||(i.action==='conditional'||i.path===derivedPath))&&(!query||(i.name+' '+i.path).toLowerCase().includes(query)));
   rows=rows.sort((a,b)=>descending?b.bytes-a.bytes:a.bytes-b.bytes);
+  const quick = $('#quick-build');
+  const build = state.items.find(item => item.path===derivedPath && !item.removed);
+  quick.hidden = !build;
+  if (build) {
+    quick.textContent = 'DerivedData · '+size(build.bytes);
+    quick.onclick = () => select(build.id);
+  }
   const target=$('#folder-rows');target.replaceChildren();
   $('#folder-caption').textContent=folder?'Contents of the selected folder':`Folder measurements · nested rows overlap`;
   $('#root').classList.toggle('hidden',!folder);$('#breadcrumb').textContent=folder==='__other__'?'Smaller mapped folders':folder?(itemsByID.get(folder)?.path||''): `${rows.length.toLocaleString()} locations`;
   $('#sort').textContent=descending?'SIZE ↓':'SIZE ↑';
   for(const i of rows.slice(0,limit)) {
-    const row=el('button','folder-row'+(selected===i.id?' selected':''));row.setAttribute('aria-label',`${i.name}, ${size(i.bytes)}, ${i.action==='conditional'?'review cleanup':'inspect only'}`);
+    const row=el('button','folder-row'+(selected===i.id?' selected':''));row.setAttribute('aria-label',`${i.name}, ${size(i.bytes)}, ${guide(i)[0]}`);
     const name=el('span');const title=el('span','row-title');title.append(el('i','dot '+i.category),document.createTextNode(i.name));name.append(title,el('span','row-path',i.path));
-    row.append(name,el('span','row-size',size(i.bytes)),el('span','handling '+i.action,i.action==='conditional'?'Review cleanup':!i.complete?'Partial · inspect':'Inspect only'));
+    row.append(name,el('span','row-size',size(i.bytes)),el('span','handling '+i.action,guide(i)[0]));
     row.onclick=()=>select(i.id);target.append(row);
   }
   if(!rows.length) target.append(el('p','empty-message',state.items.length?'No folders match this view. Try another filter.':'Your first scan will fill in the folder index.'));
   $('#show-more').classList.toggle('hidden',rows.length<=limit);$('#show-more').textContent=`SHOW ${Math.min(30,Math.max(0,rows.length-limit))} MORE FOLDERS`;
 }
 function renderInspector() {
-  const i=itemsByID.get(selected); if(!i)return;
+  const i=itemsByID.get(selected); if(!i){$('#inspector-content').textContent='Select a folder to see cleanup advice.';return;}
   const root=$('#inspector-content'); root.replaceChildren(); const card=el('div','inspector-inner');
   card.append(el('div','kind',cats[i.category]||'Storage'),el('h3','',i.name));
-  const count=el('div','inspect-size',gib(i.bytes));count.append(el('small','','GiB'));card.append(count,el('p','inspect-path',i.path));
+  const count=el('div','inspect-size',size(i.bytes));card.append(count,el('p','inspect-path',i.path));
   if(i.delta!==undefined&&i.delta!==0)card.append(el('p','subnote',`${i.delta>0?'+':'−'}${size(Math.abs(i.delta))} since the previous complete measurement.`));
   if(!i.complete)card.append(el('p','subnote','Partial scan scope. This is a lower bound; cleanup rechecks this specific folder.'));
   const section=(label,body)=>{const s=el('section','inspect-section');s.append(el('h4','',label),el('p','',body));return s;};
-  card.append(section('WHAT LIVES HERE',i.explanation));
-  const safety=el('div','safety '+i.action);
-  safety.append(el('strong','',i.removed?'Already handled':i.action==='conditional'?'Removable, with conditions':'Manage with care'),el('p','',i.removed?'This item was removed from its original location. Rescan to update its size.':i.action==='conditional'?'Recognized optional data. Read the consequences before deciding.':'Direct deletion is disabled. This may contain app state, personal files, or system-managed data.'));card.append(safety);
-  card.append(section('BEFORE YOU REMOVE IT',i.advice));
+  const [verdict, description, advice] = guide(i);
+  const safety = el('div','safety '+i.action);
+  safety.append(el('strong','',i.removed?'Moved or removed':verdict),el('p','',i.removed?'Rescan to update this measurement.':advice));
+  card.append(safety,section('WHAT LIVES HERE',description));
   const actions=el('div','inspect-actions');
-  const add=(label,cls,handler)=>{const b=el('button',cls,label);b.onclick=handler;b.disabled=busy()||i.removed;actions.append(b);};
+  const add=(label,cls,handler)=>{const b=el('button',cls,label);b.onclick=handler;b.disabled=busy()||clearingBuilds||i.removed;actions.append(b);};
+  if(i.path===derivedPath && !i.removed) add(clearingBuilds?'CHECKING BUILDS…':'MOVE DERIVEDDATA TO TRASH','primary',()=>trashDerived(i));
   if(i.action==='conditional'&&!i.removed){add('REVIEW & MOVE TO TRASH','primary',()=>review(i.id,'trash'));add('Permanently delete instead','danger-link',()=>review(i.id,'delete'));}
-  if(i.path.includes('CoreSimulator')||i.path.includes('iOSSimulatorRuntime'))add('MANAGE SIMULATORS','primary',showSimulators);
+  if(i.path==='/System/Library/AssetsV2'||i.path.includes('CoreSimulator')||i.path.includes('iOSSimulatorRuntime'))add('MANAGE SIMULATORS','primary',showSimulators);
   if((children.get(i.id)||[]).length)add('EXPLORE CONTENTS','secondary',()=>explore(i.id));
   add('SHOW IN FINDER','secondary',()=>api('reveal',{id:i.id}).catch(e=>notify(e.message)));
-  card.append(actions,el('p','subnote','A size estimate is not a promise of space recovered. Nothing is removed without your confirmation.'));root.append(card);
+  card.append(actions,el('p','subnote','A size estimate is not a promise of space recovered. Permanent deletion requires confirmation.'));root.append(card);
 }
 function renderActivity(){const t=$('#activity-list');t.replaceChildren();for(const a of state?.activity||[]){const row=el('article','activity-entry');const body=el('div');body.append(el('h3','',a.label),el('p','',a.detail));const time=el('time','',new Date(a.date*1000).toLocaleString());row.append(time,body);t.append(row);}if(!t.children.length)t.append(el('p','empty-message','No activity yet. Your scan and cleanup history will appear here.'));}
 function renderState(){
